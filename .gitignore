@@ -2,3 +2,4 @@
 *.obj
 *.patch
 build/
+third_party/
