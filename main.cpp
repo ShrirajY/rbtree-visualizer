@@ -4,6 +4,7 @@
 #include "imgui_impl_glut.h"
 #include "imgui_impl_opengl2.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +13,7 @@
 #include <vector>
 
 struct Node { int key, l, r, p; bool red; };
-struct Step { std::string text; std::vector<Node> t; int root, focus; };
+struct Step { std::string text; std::vector<Node> t; int root, focus, act, num; std::string action; };
 
 static std::vector<Node> T = { {0, 0, 0, 0, false} };   // index 0 is the NIL sentinel
 static int root = 0, current = -1;
@@ -21,11 +22,13 @@ static std::map<int, ImVec2> shown;                     // animated node positio
 static bool autoPlay = true;
 static float delaySec = 1.2f, timer = 0;
 static char input[256] = "";
+static std::string action;
+static int actId = 0, stepNum = 0, lastShown = -1;
 
 static void step(int focus, const char *fmt, ...) {
     char buf[512];
     va_list a; va_start(a, fmt); vsnprintf(buf, sizeof buf, fmt, a); va_end(a);
-    steps.push_back({buf, T, root, focus});
+    steps.push_back({buf, T, root, focus, actId, ++stepNum, action});
 }
 
 static void rotate(int x, bool left) {
@@ -151,6 +154,9 @@ static void run(int op) {   // 0 insert, 1 delete, 2 search
         long v = strtol(s, &end, 10);
         if (end == s) { s++; continue; }
         s = end;
+        const char *names[] = {"INSERT", "DELETE", "SEARCH"};
+        action = std::string(names[op]) + " " + std::to_string((int)v);
+        actId++; stepNum = 0;
         if (op == 0) insertKey((int)v);
         else if (op == 1) deleteKey((int)v);
         else { int n = find((int)v, true); step(n, n ? "Found %d." : "%d is not in the tree.", (int)v); }
@@ -158,7 +164,7 @@ static void run(int op) {   // 0 insert, 1 delete, 2 search
     if (steps.size() > before) { current = (int)before; timer = 0; input[0] = 0; }
 }
 
-static void reset() { T.resize(1); root = 0; current = -1; steps.clear(); shown.clear(); }
+static void reset() { T.resize(1); root = 0; current = lastShown = -1; actId = 0; steps.clear(); shown.clear(); }
 
 static void layout(const Step &s, int n, int depth, int &order, std::map<int, ImVec2> &out) {
     if (!n) return;
@@ -183,48 +189,85 @@ static void drawTree(float width) {
     ImDrawList *d = ImGui::GetBackgroundDrawList();
     for (auto &e : pos)
         for (int child : {s.t[e.first].l, s.t[e.first].r})
-            if (child) d->AddLine(shown[e.first], shown[child], IM_COL32(120, 130, 150, 255), 2.5f);
+            if (child) d->AddLine(shown[e.first], shown[child], IM_COL32(150, 20, 35, 255), 2.5f);
     for (auto &e : pos) {
         const Node &n = s.t[e.first];
         ImVec2 c = shown[e.first];
-        if (e.first == s.focus) d->AddCircle(c, r + 6, IM_COL32(255, 210, 60, 255), 0, 3.5f);
-        d->AddCircleFilled(c, r, n.red ? IM_COL32(215, 55, 65, 255) : IM_COL32(35, 38, 48, 255));
-        d->AddCircle(c, r, IM_COL32(210, 215, 225, 255), 0, 1.5f);
+        if (e.first == s.focus) d->AddCircle(c, r + 6, IM_COL32(255, 30, 50, 255), 0, 3.5f);
+        d->AddCircleFilled(c, r, n.red ? IM_COL32(215, 10, 35, 255) : IM_COL32(8, 8, 8, 255));
+        d->AddCircle(c, r, n.red ? IM_COL32(255, 90, 100, 255) : IM_COL32(200, 25, 45, 255), 0, 1.5f);
         std::string label = std::to_string(n.key);
         ImVec2 size = ImGui::CalcTextSize(label.c_str());
         d->AddText(ImVec2(c.x - size.x / 2, c.y - size.y / 2), IM_COL32_WHITE, label.c_str());
     }
 }
 
+// Gradient button with a pulsing red glow on hover
+static bool fancy(const char *label, float w) {
+    ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + 36);
+    bool hit = ImGui::InvisibleButton(label, ImVec2(w, 36));
+    bool over = ImGui::IsItemHovered(), down = ImGui::IsItemActive();
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    if (over) {
+        float pulse = 0.7f + 0.3f * sinf((float)ImGui::GetTime() * 6);
+        for (int i = 1; i <= 5; i++)
+            d->AddRect(ImVec2(a.x - i, a.y - i), ImVec2(b.x + i, b.y + i), IM_COL32(255, 20, 40, (int)(pulse * (120 - i * 20))), 4, 0, 2);
+    }
+    ImU32 top = over ? IM_COL32(255, 45, 60, 255) : IM_COL32(190, 15, 35, 255);
+    ImU32 bottom = down ? IM_COL32(150, 0, 20, 255) : IM_COL32(35, 0, 5, 255);
+    d->AddRectFilledMultiColor(a, b, top, top, bottom, bottom);
+    d->AddRect(a, b, IM_COL32(255, 60, 70, 255), 0, 0, 1.5f);
+    ImVec2 t = ImGui::CalcTextSize(label);
+    d->AddText(ImVec2(a.x + (w - t.x) / 2, a.y + (36 - t.y) / 2 + (down ? 1 : 0)), IM_COL32_WHITE, label);
+    return hit;
+}
+
+static void theme() {
+    ImGuiStyle &st = ImGui::GetStyle();
+    st.WindowBorderSize = st.FrameBorderSize = 1;
+    st.ItemSpacing = ImVec2(8, 10);
+    ImVec4 red(0.80f, 0.04f, 0.12f, 1), dark(0.22f, 0.0f, 0.03f, 1), black(0.03f, 0.0f, 0.0f, 1);
+    ImVec4 *c = st.Colors;
+    c[ImGuiCol_WindowBg] = c[ImGuiCol_ScrollbarBg] = black;
+    c[ImGuiCol_Border] = c[ImGuiCol_SliderGrab] = c[ImGuiCol_CheckMark] = c[ImGuiCol_ScrollbarGrab] = red;
+    c[ImGuiCol_TitleBg] = c[ImGuiCol_TitleBgActive] = c[ImGuiCol_FrameBg] = dark;
+    c[ImGuiCol_FrameBgHovered] = c[ImGuiCol_FrameBgActive] = c[ImGuiCol_ScrollbarGrabHovered] = c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.45f, 0.02f, 0.07f, 1);
+    c[ImGuiCol_SliderGrabActive] = c[ImGuiCol_TextSelectedBg] = red;
+}
+
 static void drawUI() {
     ImGuiIO &io = ImGui::GetIO();
-    float W = io.DisplaySize.x, H = io.DisplaySize.y, side = 420;
+    float W = io.DisplaySize.x, H = io.DisplaySize.y, side = 450;
     ImGuiWindowFlags fixed = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
 
     ImGui::SetNextWindowPos(ImVec2(W - side, 0));
-    ImGui::SetNextWindowSize(ImVec2(side, 170));
+    ImGui::SetNextWindowSize(ImVec2(side, 270));
     ImGui::Begin("Input console", nullptr, fixed);
+    float full = ImGui::GetContentRegionAvail().x, third = (full - 16) / 3, half = (full - 8) / 2;
     ImGui::TextUnformatted("Numbers (e.g. 10 20 30), Enter inserts");
+    ImGui::SetNextItemWidth(full);
     bool enter = ImGui::InputText("##in", input, sizeof input, ImGuiInputTextFlags_EnterReturnsTrue);
-    if (ImGui::Button("Insert") || enter) run(0);
-    ImGui::SameLine(); if (ImGui::Button("Delete")) run(1);
-    ImGui::SameLine(); if (ImGui::Button("Search")) run(2);
-    ImGui::SameLine(); if (ImGui::Button("Demo")) { reset(); snprintf(input, sizeof input, "10 20 30 15 25 5 1"); run(0); autoPlay = true; }
-    ImGui::SameLine(); if (ImGui::Button("Reset")) reset();
+    if (fancy("INSERT", third) || enter) run(0);
+    ImGui::SameLine(); if (fancy("DELETE", third)) run(1);
+    ImGui::SameLine(); if (fancy("SEARCH", third)) run(2);
+    if (fancy("PLAY DEMO", half)) { reset(); snprintf(input, sizeof input, "10 20 30 15 25 5 1"); run(0); autoPlay = true; }
+    ImGui::SameLine(); if (fancy("RESET", half)) reset();
     int last = (int)steps.size() - 1;
-    if (ImGui::Button("< Prev") && current > 0) { current--; autoPlay = false; }
-    ImGui::SameLine(); if (ImGui::Button("Next >") && current < last) { current++; autoPlay = false; }
-    ImGui::SameLine(); ImGui::Checkbox("Auto play", &autoPlay);
+    if (fancy("< PREV", third) && current > 0) { current--; autoPlay = false; }
+    ImGui::SameLine(); if (fancy(autoPlay ? "PAUSE" : "AUTO PLAY", third)) autoPlay = !autoPlay;
+    ImGui::SameLine(); if (fancy("NEXT >", third) && current < last) { current++; autoPlay = false; }
     ImGui::SliderFloat("sec / step", &delaySec, 0.2f, 3.0f, "%.1f");
     ImGui::End();
 
-    ImGui::SetNextWindowPos(ImVec2(W - side, 170));
-    ImGui::SetNextWindowSize(ImVec2(side, H - 170));
+    ImGui::SetNextWindowPos(ImVec2(W - side, 270));
+    ImGui::SetNextWindowSize(ImVec2(side, H - 270));
     ImGui::Begin("Log console", nullptr, fixed);
-    static int lastShown = -1;
     for (int i = 0; i <= current; i++) {
-        ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1), "========step%d==========", i + 1);
-        ImGui::TextWrapped("%s", steps[i].text.c_str());
+        const Step &e = steps[i];
+        if (i == 0 || e.act != steps[i - 1].act)
+            ImGui::TextColored(ImVec4(1.0f, 0.15f, 0.2f, 1), "\n============= %s =============", e.action.c_str());
+        ImGui::TextColored(ImVec4(0.75f, 0.1f, 0.15f, 1), "===========step-%d===========", e.num);
+        ImGui::TextWrapped("%s", e.text.c_str());
     }
     if (current != lastShown) { ImGui::SetScrollHereY(1.0f); lastShown = current; }
     ImGui::End();
@@ -241,7 +284,7 @@ static void display() {
     ImGui::Render();
     ImGuiIO &io = ImGui::GetIO();
     glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-    glClearColor(0.08f, 0.09f, 0.12f, 1);
+    glClearColor(0.06f, 0.0f, 0.01f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
     glutSwapBuffers();
@@ -257,7 +300,11 @@ int main(int argc, char **argv) {
     glutDisplayFunc(display);
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
-    ImGui::GetStyle().FrameRounding = 5;
+    theme();
+    if (FILE *f = fopen("C:/Windows/Fonts/consolab.ttf", "rb")) {   // bigger bold font on Windows
+        fclose(f);
+        ImGui::GetIO().Fonts->AddFontFromFileTTF("C:/Windows/Fonts/consolab.ttf", 17);
+    }
     ImGui_ImplGLUT_Init();
     ImGui_ImplOpenGL2_Init();
     ImGui_ImplGLUT_InstallFuncs();
